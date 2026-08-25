@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>escollect</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      touch-action: none; /* スマホのスクロールやダブルタップ拡大を防止 */
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #0b0c10;
+      color: #fff;
+      font-family: sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #gameCanvas {
+      background-color: #121212;
+      border: 2px solid #66fcf1;
+      max-width: 100%;
+      max-height: 100%;
+    }
+  </style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="360" height="320"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// ゲーム状態 ('title', 'howTo', 'countdown', 'playing', 'gameover')
+let gameState = 'title';
+let score = 0;
+let highScore = parseInt(localStorage.getItem('starGame_highScore')) || 0;
+let isNewHighScore = false;
+let frameCount = 0;
+let enemyTimer = 0;
+
+// プレイヤー静止検知用の変数
+let stationaryY = 0;        // 静止判定の基準座標
+let stationaryTimer = 0;    // 静止時間のカウント（フレーム数）
+
+// カウントダウン管理
+let countdownValue = 3;
+let countdownTimer = null;
+
+// ボタンエリアの定義
+const titleStartBtn  = { x: 110, y: 150, w: 140, h: 36 };
+const titleHowToBtn  = { x: 110, y: 196, w: 140, h: 34 };
+const resetDataBtn   = { x: 110, y: 240, w: 140, h: 32 };
+const howToCloseBtn  = { x: 110, y: 245, w: 140, h: 34 };
+const retryBtn       = { x: 110, y: 180, w: 140, h: 36 };
+const backTitleBtn   = { x: 110, y: 226, w: 140, h: 36 };
+
+// プレイヤー（自機）
+const player = {
+  x: 40,
+  y: canvas.height / 2,
+  radius: 10,
+  color: '#66fcf1'
+};
+
+// オブジェクト配列
+const enemies = []; // 敵（■）
+const stars = [];   // アイテム（☆）
+
+// 座標取得（Canvas内相対座標）
+function getCanvasPos(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+// プレイヤー位置更新
+function updatePlayerY(clientY) {
+  const pos = getCanvasPos(0, clientY);
+  player.y = Math.max(player.radius, Math.min(canvas.height - player.radius, pos.y));
+}
+
+// ボタン領域判定
+function isInsideBtn(pos, btn) {
+  return pos.x >= btn.x && pos.x <= btn.x + btn.w &&
+         pos.y >= btn.y && pos.y <= btn.y + btn.h;
+}
+
+// タッチ・クリック入力処理
+function handleInput(clientX, clientY) {
+  const pos = getCanvasPos(clientX, clientY);
+
+  if (gameState === 'title') {
+    if (isInsideBtn(pos, titleStartBtn)) {
+      startCountdown();
+    } else if (isInsideBtn(pos, titleHowToBtn)) {
+      gameState = 'howTo';
+    } else if (isInsideBtn(pos, resetDataBtn)) {
+      if (confirm('ハイスコアデータを削除しますか？')) {
+        localStorage.removeItem('starGame_highScore');
+        highScore = 0;
+      }
+    }
+  } else if (gameState === 'howTo') {
+    if (isInsideBtn(pos, howToCloseBtn)) {
+      gameState = 'title';
+    }
+  } else if (gameState === 'gameover') {
+    if (isInsideBtn(pos, retryBtn)) {
+      startCountdown();
+    } else if (isInsideBtn(pos, backTitleBtn)) {
+      gameState = 'title';
+    }
+  } else if (gameState === 'playing' || gameState === 'countdown') {
+    updatePlayerY(clientY);
+  }
+}
+
+// タッチイベント設定
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  handleInput(e.touches[0].clientX, e.touches[0].clientY);
+}, { passive: false });
+
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  if (gameState === 'playing' || gameState === 'countdown') {
+    updatePlayerY(e.touches[0].clientY);
+  }
+}, { passive: false });
+
+// マウス操作（PCテスト用）
+canvas.addEventListener('mousemove', (e) => {
+  if (gameState === 'playing' || gameState === 'countdown') {
+    updatePlayerY(e.clientY);
+  }
+});
+
+canvas.addEventListener('click', (e) => {
+  handleInput(e.clientX, e.clientY);
+});
+
+// カウントダウン開始
+function startCountdown() {
+  score = 0;
+  enemies.length = 0;
+  stars.length = 0;
+  frameCount = 0;
+  enemyTimer = 0;
+  isNewHighScore = false;
+  player.y = canvas.height / 2;
+  
+  // 静止判定用変数の初期化
+  stationaryY = player.y;
+  stationaryTimer = 0;
+
+  gameState = 'countdown';
+  countdownValue = 3;
+
+  if (countdownTimer) clearInterval(countdownTimer);
+
+  countdownTimer = setInterval(() => {
+    countdownValue--;
+    if (countdownValue < 0) {
+      clearInterval(countdownTimer);
+      gameState = 'playing';
+      stationaryY = player.y; // プレイ開始時の位置を保持
+    }
+  }, 1000);
+}
+
+// 星（☆）を描画する関数
+function drawStar(cx, cy, spikes, outerRadius, innerRadius, color) {
+  let rot = Math.PI / 2 * 3;
+  let x = cx;
+  let y = cy;
+  let step = Math.PI / spikes;
+
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - outerRadius);
+  for (let i = 0; i < spikes; i++) {
+    x = cx + Math.cos(rot) * outerRadius;
+    y = cy + Math.sin(rot) * outerRadius;
+    ctx.lineTo(x, y);
+    rot += step;
+
+    x = cx + Math.cos(rot) * innerRadius;
+    y = cy + Math.sin(rot) * innerRadius;
+    ctx.lineTo(x, y);
+    rot += step;
+  }
+  ctx.lineTo(cx, cy - outerRadius);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// 敵（■）の生成
+function spawnEnemy(currentSpeed, targetY = null) {
+  const size = Math.random() * 8 + 14;
+  const speed = currentSpeed + Math.random() * 1.5;
+  
+  // 狙い撃ち指定がある場合（静止ペナルティ）
+  if (targetY !== null) {
+    enemies.push({
+      x: canvas.width + size,
+      y: targetY,
+      size: size,
+      speed: speed
+    });
+    return;
+  }
+
+  // 通常のランダム生成
+  const safeDistanceY = 40;
+  let safeY = null;
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const candidateY = Math.random() * (canvas.height - 40) + 20;
+    let isOverlapAtPlayer = false;
+
+    for (const s of stars) {
+      if (Math.abs(s.y - candidateY) >= safeDistanceY) continue;
+
+      const framesToPlayer = (s.x - player.x) / s.speed;
+      if (framesToPlayer < 0) continue;
+
+      const enemyXAtPlayerTime = (canvas.width + size) - (speed * framesToPlayer);
+
+      if (Math.abs(enemyXAtPlayerTime - player.x) < 50) {
+        isOverlapAtPlayer = true;
+        break;
+      }
+    }
+
+    if (!isOverlapAtPlayer) {
+      safeY = candidateY;
+      break;
+    }
+  }
+
+  if (safeY !== null) {
+    enemies.push({
+      x: canvas.width + size,
+      y: safeY,
+      size: size,
+      speed: speed
+    });
+  }
+}
+
+// 星（☆）の生成
+function spawnStar() {
+  const size = 12;
+  const speed = Math.random() * 1.5 + 2.5;
+  
+  stars.push({
+    x: canvas.width + size,
+    y: Math.random() * (canvas.height - 40) + 20,
+    size: size,
+    speed: speed
+  });
+}
+
+// ゲームオーバー処理
+function triggerGameOver() {
+  gameState = 'gameover';
+
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('starGame_highScore', highScore);
+  }
+}
+
+// メインループ
+function gameLoop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // タイトル画面・遊び方画面以外でプレイヤー（青丸）を描画
+  if (gameState !== 'title' && gameState !== 'howTo') {
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+    ctx.fillStyle = player.color;
+    ctx.fill();
+    ctx.closePath();
+  }
+
+  if (gameState === 'title') {
+    // タイトル画面の描画
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#66fcf1';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('escollect', canvas.width / 2, 75);
+
+    ctx.fillStyle = '#f6e58d';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(`High Score: ${highScore}`, canvas.width / 2, 115);
+
+    // STARTボタン
+    ctx.fillStyle = '#d63031';
+    ctx.fillRect(titleStartBtn.x, titleStartBtn.y, titleStartBtn.w, titleStartBtn.h);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('START', canvas.width / 2, titleStartBtn.y + 24);
+
+    // 遊び方ボタン
+    ctx.fillStyle = '#0984e3';
+    ctx.fillRect(titleHowToBtn.x, titleHowToBtn.y, titleHowToBtn.w, titleHowToBtn.h);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('遊び方', canvas.width / 2, titleHowToBtn.y + 22);
+
+    // データ削除ボタン
+    ctx.fillStyle = '#4a5568';
+    ctx.fillRect(resetDataBtn.x, resetDataBtn.y, resetDataBtn.w, resetDataBtn.h);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText('データを削除', canvas.width / 2, resetDataBtn.y + 21);
+
+    ctx.textAlign = 'left';
+
+  } else if (gameState === 'howTo') {
+    // 遊び方画面（タイトル画面を隠して完全に背景を覆う）
+    ctx.fillStyle = '#121212';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = '#66fcf1';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(15, 15, canvas.width - 30, canvas.height - 30);
+
+    ctx.fillStyle = '#66fcf1';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('【 遊び方 】', canvas.width / 2, 50);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '13px sans-serif';
+
+    const lines = [
+      "□を避けよう！",
+      "生きている時間や☆を取った数に応じて",
+      "スコアが上がるよ",
+      "同じ位置に2秒留まると",
+      "□が飛んでくるから気を付けてね"
+    ];
+
+    let lineY = 90;
+    for (const line of lines) {
+      ctx.fillText(line, canvas.width / 2, lineY);
+      lineY += 26;
+    }
+
+    // 閉じるボタン
+    ctx.fillStyle = '#e17055';
+    ctx.fillRect(howToCloseBtn.x, howToCloseBtn.y, howToCloseBtn.w, howToCloseBtn.h);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('閉じる', canvas.width / 2, howToCloseBtn.y + 22);
+
+    ctx.textAlign = 'left';
+
+  } else if (gameState === 'countdown' || gameState === 'playing') {
+    
+    if (gameState === 'playing') {
+      frameCount++;
+
+      const spawnInterval = Math.max(8, Math.floor(30 - (frameCount / 1800) * 22));
+      const maxSpeed = 10.0;
+      const currentBaseSpeed = Math.min(maxSpeed, 4.0 + (frameCount / 1800) * 6.0);
+
+      // --- 静止判定ロジック ---
+      // 青丸の移動距離が「青丸0.3個分（radius * 2 * 0.3 = radius * 0.6）」未満かどうかを判定
+      if (Math.abs(player.y - stationaryY) < player.radius * 0.6) {
+        stationaryTimer++;
+        // 2秒間（60fps × 2秒 = 120フレーム）静止し続けた場合
+        if (stationaryTimer >= 120) {
+          spawnEnemy(currentBaseSpeed, player.y);
+          stationaryTimer = 0;
+          stationaryY = player.y;
+        }
+      } else {
+        // 0.3個分以上動いたらタイマーと基準位置をリセット
+        stationaryTimer = 0;
+        stationaryY = player.y;
+      }
+
+      // ■ の生成タイマー
+      enemyTimer++;
+      if (enemyTimer >= spawnInterval) {
+        spawnEnemy(currentBaseSpeed);
+        enemyTimer = 0;
+      }
+
+      // ☆ の生成
+      if (frameCount % 55 === 0) {
+        spawnStar();
+      }
+
+      // --- 敵（■）の更新と当たり判定 ---
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        e.x -= e.speed;
+
+        const closestX = Math.max(e.x - e.size/2, Math.min(player.x, e.x + e.size/2));
+        const closestY = Math.max(e.y - e.size/2, Math.min(player.y, e.y + e.size/2));
+        const dx = player.x - closestX;
+        const dy = player.y - closestY;
+
+        if ((dx * dx + dy * dy) < (player.radius * player.radius)) {
+          triggerGameOver();
+        }
+
+        if (e.x < -e.size) {
+          enemies.splice(i, 1);
+          score += 5;
+        } else {
+          ctx.fillStyle = '#ff5252';
+          ctx.fillRect(e.x - e.size/2, e.y - e.size/2, e.size, e.size);
+        }
+      }
+
+      // --- 星（☆）の更新とキャッチ判定 ---
+      for (let i = stars.length - 1; i >= 0; i--) {
+        const s = stars[i];
+        s.x -= s.speed;
+
+        const dx = player.x - s.x;
+        const dy = player.y - s.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance < player.radius + s.size) {
+          stars.splice(i, 1);
+          score += 50;
+          continue;
+        }
+
+        if (s.x < -s.size) {
+          stars.splice(i, 1);
+        } else {
+          drawStar(s.x, s.y, 5, s.size, s.size / 2, '#f6e58d');
+        }
+      }
+
+      if (score > highScore && highScore > 0) {
+        isNewHighScore = true;
+      } else if (highScore === 0 && score > 0) {
+        isNewHighScore = true;
+      }
+    }
+
+    ctx.fillStyle = isNewHighScore ? '#ffd700' : '#fff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`Score: ${score}`, 12, 25);
+
+    if (gameState === 'countdown') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = '#66fcf1';
+      ctx.font = 'bold 48px sans-serif';
+      ctx.textAlign = 'center';
+      
+      const text = countdownValue > 0 ? countdownValue : 'START!';
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 15);
+      ctx.textAlign = 'left';
+    }
+
+  } else if (gameState === 'gameover') {
+    for (const e of enemies) {
+      ctx.fillStyle = '#ff5252';
+      ctx.fillRect(e.x - e.size/2, e.y - e.size/2, e.size, e.size);
+    }
+    for (const s of stars) {
+      drawStar(s.x, s.y, 5, s.size, s.size / 2, '#f6e58d');
+    }
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#ff7979';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', canvas.width / 2, 65);
+
+    if (isNewHighScore) {
+      ctx.fillStyle = '#ffd700';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText('★ NEW HIGH SCORE! ★', canvas.width / 2, 100);
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(`Final Score: ${score}`, canvas.width / 2, 125);
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(`Final Score: ${score}`, canvas.width / 2, 105);
+
+      ctx.fillStyle = '#f6e58d';
+      ctx.font = '14px sans-serif';
+      ctx.fillText(`High Score: ${highScore}`, canvas.width / 2, 130);
+    }
+
+    ctx.fillStyle = '#d63031';
+    ctx.fillRect(retryBtn.x, retryBtn.y, retryBtn.w, retryBtn.h);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText('リトライ', canvas.width / 2, retryBtn.y + 23);
+
+    ctx.fillStyle = '#4a5568';
+    ctx.fillRect(backTitleBtn.x, backTitleBtn.y, backTitleBtn.w, backTitleBtn.h);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('タイトルに戻る', canvas.width / 2, backTitleBtn.y + 23);
+
+    ctx.textAlign = 'left';
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ゲーム開始
+requestAnimationFrame(gameLoop);
+</script>
+
+</body>
+</html>
